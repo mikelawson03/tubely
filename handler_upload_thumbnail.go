@@ -2,7 +2,11 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/auth"
 	"github.com/google/uuid"
@@ -28,10 +32,46 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-
 	fmt.Println("uploading thumbnail for video", videoID, "by user", userID)
 
-	// TODO: implement the upload here
+	// parse form data
+	const maxMemory = 10 << 20
+	r.ParseMultipartForm(maxMemory)
 
-	respondWithJSON(w, http.StatusOK, struct{}{})
+	// get image data and content type
+	file, header, err := r.FormFile("thumbnail")
+	mediaType := header.Header.Get("Content-Type")
+
+	// get image metadata
+	vidData, err := cfg.db.GetVideo(videoID)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Error retrieving metadata: ", err)
+		return
+	}
+
+	// authorize user
+	if userID != vidData.UserID {
+		respondWithError(w, http.StatusUnauthorized, "Only video author may perform this task", nil)
+		return
+	}
+
+	//
+	fileExt := strings.TrimPrefix(mediaType, "image/")
+	path := filepath.Join(cfg.assetsRoot, fmt.Sprintf("%v.%v", videoIDString, fileExt))
+	dest, err := os.Create(path)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Error writing file to file system: ", err)
+	}
+	io.Copy(dest, file)
+
+	// update thumbnail url in video struct and update in db
+	thumbURL := fmt.Sprintf("http://localhost:%v/assets/%v.%v", cfg.port, videoID, fileExt)
+	vidData.ThumbnailURL = &thumbURL
+	err = cfg.db.UpdateVideo(vidData)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Error updating video thumbnail: ", err)
+		return
+	}
+
+	respondWithJSON(w, http.StatusOK, vidData)
 }
