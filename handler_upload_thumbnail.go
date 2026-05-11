@@ -2,12 +2,13 @@ package main
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/auth"
 	"github.com/google/uuid"
@@ -41,7 +42,16 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 
 	// get image data and content type
 	file, header, err := r.FormFile("thumbnail")
-	mediaType := header.Header.Get("Content-Type")
+	mediaType, _, err := mime.ParseMediaType(header.Header.Get("Content-Type"))
+	if err != nil {
+		respondWithError(w, http.StatusBadRequest, "Invalid Content-Type: ", err)
+		return
+	}
+
+	if mediaType != "image/jpeg" && mediaType != "image/png" {
+		respondWithError(w, http.StatusBadRequest, "Invalid file type", nil)
+		return
+	}
 
 	// get image metadata
 	vidData, err := cfg.db.GetVideo(videoID)
@@ -56,10 +66,18 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	//
-	fileName, err := rand.Read(make([]byte, 32))
-	fileExt := strings.TrimPrefix(mediaType, "image/")
-	path := filepath.Join(cfg.assetsRoot, fmt.Sprintf("%v.%v", fileName, fileExt))
+	// Create filename and get file extension
+	fileExt := mediaTypeToExt(mediaType)
+	b := make([]byte, 32)
+	_, err = rand.Read(b)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Error generating random filename: ", err)
+	}
+	randStr := base64.RawURLEncoding.EncodeToString(b)
+	fileName := randStr + fileExt
+
+	// Build filepath and copy file to path
+	path := filepath.Join(cfg.assetsRoot, fileName)
 	dest, err := os.Create(path)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Error writing file to file system: ", err)
@@ -67,7 +85,7 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 	io.Copy(dest, file)
 
 	// update thumbnail url in video struct and update in db
-	thumbURL := fmt.Sprintf("http://localhost:%v/assets/%v.%v", cfg.port, videoID, fileExt)
+	thumbURL := fmt.Sprintf("http://localhost:%v/assets/%v", cfg.port, fileName)
 	vidData.ThumbnailURL = &thumbURL
 	err = cfg.db.UpdateVideo(vidData)
 	if err != nil {
