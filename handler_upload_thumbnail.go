@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"fmt"
 	"io"
 	"net/http"
@@ -56,8 +57,9 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 	}
 
 	//
+	fileName, err := rand.Read(make([]byte, 32))
 	fileExt := strings.TrimPrefix(mediaType, "image/")
-	path := filepath.Join(cfg.assetsRoot, fmt.Sprintf("%v.%v", videoIDString, fileExt))
+	path := filepath.Join(cfg.assetsRoot, fmt.Sprintf("%v.%v", fileName, fileExt))
 	dest, err := os.Create(path)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Error writing file to file system: ", err)
