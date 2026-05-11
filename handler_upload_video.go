@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"mime"
@@ -86,12 +87,22 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 	io.Copy(tempFile, srcFile)
 	tempFile.Seek(0, io.SeekStart)
 
-	filename, _ := rand.Read(make([]byte, 32))
-	key := fmt.Sprintf("%v.mp4", filename)
+	// create filename
+	fileExt := mediaTypeToExt(mediaType)
+	b := make([]byte, 32)
+	_, err = rand.Read(b)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Error generating random filename: ", err)
+	}
+	randStr := base64.RawURLEncoding.EncodeToString(b)
+	fileName := fmt.Sprintf("%v%v", randStr, fileExt)
+
+	//set params put object in s3 bucket
 	params := s3.PutObjectInput{
 		Bucket:      &cfg.s3Bucket,
-		Key:         &key,
+		Key:         &fileName,
 		ContentType: &mediaType,
+		Body:        tempFile,
 	}
 	_, err = cfg.s3Client.PutObject(context.Background(), &params)
 	if err != nil {
@@ -99,11 +110,14 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	videoURL := fmt.Sprintf("https://%v.s3.%v.amazonaws.com/%v", cfg.s3Bucket, cfg.s3Region, filename)
+	// update video URL in SQL table
+	videoURL := fmt.Sprintf("https://%v.s3.%v.amazonaws.com/%v", cfg.s3Bucket, cfg.s3Region, fileName)
 	vidData.VideoURL = &videoURL
 	err = cfg.db.UpdateVideo(vidData)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Error updating video location: ", err)
 		return
 	}
+
+	respondWithJSON(w, http.StatusCreated, vidData)
 }
