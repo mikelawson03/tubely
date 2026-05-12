@@ -144,14 +144,17 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 	}
 
 	// update video URL in SQL table
-	videoURL := cfg.getObjectURL(key)
+	videoURL := fmt.Sprintf("%v,%v", cfg.s3Bucket, key)
 	vidData.VideoURL = &videoURL
+	fmt.Println(vidData)
 	err = cfg.db.UpdateVideo(vidData)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Error updating video location: ", err)
 		return
 	}
 
+	// update videoURL
+	vidData, err = cfg.dbVideoToSignedVideo(vidData)
 	respondWithJSON(w, http.StatusCreated, vidData)
 }
 
