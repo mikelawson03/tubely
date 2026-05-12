@@ -1,14 +1,11 @@
 package main
 
 import (
-	"crypto/rand"
-	"encoding/base64"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"os"
-	"path/filepath"
 
 	"github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/auth"
 	"github.com/google/uuid"
@@ -67,25 +64,19 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 	}
 
 	// Create filename and get file extension
-	fileExt := mediaTypeToExt(mediaType)
-	b := make([]byte, 32)
-	_, err = rand.Read(b)
-	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, "Error generating random filename: ", err)
-	}
-	randStr := base64.RawURLEncoding.EncodeToString(b)
-	fileName := randStr + fileExt
+	assetPath := getAssetPath(mediaType)
+	assetDiskPath := cfg.getAssetDiskPath(assetPath)
 
 	// Build filepath and copy file to path
-	path := filepath.Join(cfg.assetsRoot, fileName)
-	dest, err := os.Create(path)
+	dest, err := os.Create(assetDiskPath)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Error writing file to file system: ", err)
+		return
 	}
 	io.Copy(dest, file)
 
 	// update thumbnail url in video struct and update in db
-	thumbURL := fmt.Sprintf("http://localhost:%v/assets/%v", cfg.port, fileName)
+	thumbURL := cfg.getAssetURL(assetPath)
 	vidData.ThumbnailURL = &thumbURL
 	err = cfg.db.UpdateVideo(vidData)
 	if err != nil {

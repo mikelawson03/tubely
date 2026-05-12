@@ -1,14 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"os"
+	"os/exec"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/auth"
@@ -84,25 +84,58 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 	defer tempFile.Close()
 
 	//copy source file to temp file; reset temp pointer to beginning of file
-	io.Copy(tempFile, srcFile)
-	tempFile.Seek(0, io.SeekStart)
+	if _, err := io.Copy(tempFile, srcFile); err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Error writing file to disk: ", err)
+		return
+	}
+	_, err = tempFile.Seek(0, io.SeekStart)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Could not reset file pointer: ", err)
+		return
+	}
 
 	// create filename
-	fileExt := mediaTypeToExt(mediaType)
-	b := make([]byte, 32)
-	_, err = rand.Read(b)
+	key := getAssetPath(mediaType)
+
+	// find aspect ratio
+	aspectRatio, err := getVideoAspectRatio(tempFile.Name())
+	var aspect string
 	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, "Error generating random filename: ", err)
+		respondWithError(w, http.StatusInternalServerError, "Error retrieving metadata: ", err)
+		return
 	}
-	randStr := base64.RawURLEncoding.EncodeToString(b)
-	fileName := fmt.Sprintf("%v%v", randStr, fileExt)
+	switch aspectRatio {
+	case "16:9":
+		aspect = "landscape"
+	case "9:16":
+		aspect = "portrait"
+	default:
+		aspect = "other"
+	}
+
+	key = fmt.Sprintf("%v/%v", aspect, key)
+
+	// pre-process video
+	processedPath, err := processVideoForFastStart(tempFile.Name())
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "", err)
+		return
+	}
+
+	//open the file
+	file, err := os.Open(processedPath)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "Failed to open processed file: ", err)
+	}
+	defer os.Remove(processedPath)
+	defer file.Close()
 
 	//set params put object in s3 bucket
 	params := s3.PutObjectInput{
 		Bucket:      &cfg.s3Bucket,
-		Key:         &fileName,
+		Key:         &key,
 		ContentType: &mediaType,
-		Body:        tempFile,
+		Body:        file,
 	}
 	_, err = cfg.s3Client.PutObject(context.Background(), &params)
 	if err != nil {
@@ -111,7 +144,7 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 	}
 
 	// update video URL in SQL table
-	videoURL := fmt.Sprintf("https://%v.s3.%v.amazonaws.com/%v", cfg.s3Bucket, cfg.s3Region, fileName)
+	videoURL := cfg.getObjectURL(key)
 	vidData.VideoURL = &videoURL
 	err = cfg.db.UpdateVideo(vidData)
 	if err != nil {
@@ -120,4 +153,17 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 	}
 
 	respondWithJSON(w, http.StatusCreated, vidData)
+}
+
+func processVideoForFastStart(filePath string) (string, error) {
+	outputPath := filePath + ".processing"
+	processVideo := exec.Command("ffmpeg", "-i", filePath, "-c", "copy", "-movflags", "faststart", "-f", "mp4", outputPath)
+	var stderr bytes.Buffer
+	processVideo.Stderr = &stderr
+
+	if err := processVideo.Run(); err != nil {
+		return "", fmt.Errorf("Error processing video: %v", stderr.String())
+	}
+
+	return outputPath, nil
 }
